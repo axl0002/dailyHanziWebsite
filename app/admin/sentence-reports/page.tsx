@@ -2,18 +2,26 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import {
+    dailyReadingIssueLabel,
+    dailyReadingReportColumns,
+    dailyReadingReportContext,
+    type DailyReadingKind,
+    type DailyReadingReport,
+} from "@/lib/daily-reading-reports";
 import CharacterEditModal, { Character } from "../components/CharacterEditModal";
 
 type SentenceReport = {
     id: string;
     created_at: string;
     user_id: string;
-    character_id: string;
+    character_id: string | null;
     character_content: string;
     sentence_chinese: string;
     sentence_pinyin: string;
     sentence_english: string;
     issue_type: string;
+    reading?: DailyReadingReport;
     characters: {
         pinyin: string;
         meaning: string;
@@ -21,7 +29,14 @@ type SentenceReport = {
     } | null;
 };
 
-type SortField = keyof SentenceReport;
+type SortField = "created_at" | "character_content" | "issue_type";
+type ReportSource = "example" | DailyReadingKind;
+
+const reportSources = [
+    ["example", "Example Sentences"],
+    ["sentence", "Daily Sentences"],
+    ["story", "Daily Stories"],
+] as const;
 type SortOrder = 'asc' | 'desc';
 
 type ReportingUser = {
@@ -30,6 +45,7 @@ type ReportingUser = {
 };
 
 export default function SentenceReportsPage() {
+    const [source, setSource] = useState<ReportSource>("example");
     const [reports, setReports] = useState<SentenceReport[]>([]);
     const [usersById, setUsersById] = useState<Record<string, ReportingUser>>({});
     const [loading, setLoading] = useState(true);
@@ -58,26 +74,48 @@ export default function SentenceReportsPage() {
     const [audioByChinese, setAudioByChinese] = useState<Record<string, string | null>>({});
     const [playingReportId, setPlayingReportId] = useState<string | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const requestId = useRef(0);
 
-    const fetchReports = useCallback(async () => {
+    const fetchReports = useCallback(async (signal = new AbortController().signal) => {
+        const request = ++requestId.current;
+        const current = () => request === requestId.current && !signal.aborted;
         setLoading(true);
+        setError(null);
         try {
-            let query = supabase
-                .from("sentence_reports")
-                .select("*, characters(pinyin, meaning, category)");
-
-            if (sortField) {
-                query = query.order(sortField, { ascending: sortOrder === 'asc' });
+            const ascending = sortOrder === "asc";
+            let loadedReports: SentenceReport[];
+            if (source === "example") {
+                const { data, error } = await supabase
+                    .from("sentence_reports")
+                    .select("*, characters(pinyin, meaning, category)")
+                    .order(sortField, { ascending })
+                    .abortSignal(signal);
+                if (error) throw error;
+                loadedReports = data || [];
             } else {
-                query = query.order('created_at', { ascending: false });
+                const { data, error } = await supabase
+                    .from("daily_reading_reports")
+                    .select(dailyReadingReportColumns)
+                    .eq("kind", source)
+                    .order(sortField === "character_content" ? "created_at" : sortField, { ascending })
+                    .order("id")
+                    .abortSignal(signal);
+                if (error) throw error;
+                loadedReports = (data || []).map((reading: DailyReadingReport) => ({
+                    id: reading.id,
+                    created_at: reading.created_at,
+                    user_id: reading.user_id,
+                    character_id: null,
+                    character_content: "",
+                    sentence_chinese: reading.chinese,
+                    sentence_pinyin: reading.pinyin,
+                    sentence_english: reading.english,
+                    issue_type: dailyReadingIssueLabel(reading.kind, reading.issue_type),
+                    characters: null,
+                    reading,
+                }));
             }
-
-            const { data, error } = await query;
-
-            if (error) throw error;
-
-            const loadedReports = data || [];
-            setReports(loadedReports);
+            if (!current()) return;
 
             const userIds = Array.from(
                 new Set(
@@ -91,7 +129,8 @@ export default function SentenceReportsPage() {
                 const { data: profileData, error: profileError } = await supabase
                     .from("profiles")
                     .select("id, email, timezone")
-                    .in("id", userIds);
+                    .in("id", userIds)
+                    .abortSignal(signal);
 
                 if (profileError) throw profileError;
 
@@ -99,18 +138,19 @@ export default function SentenceReportsPage() {
                 for (const p of profileData || []) {
                     userMap[p.id] = { email: p.email ?? null, timezone: p.timezone ?? null };
                 }
-                setUsersById(userMap);
+                if (current()) setUsersById(userMap);
             } else {
-                setUsersById({});
+                if (current()) setUsersById({});
             }
 
-            const uniqueChinese = Array.from(
+            if (!current()) return;
+            const uniqueChinese = source === "example" ? Array.from(
                 new Set(
                     loadedReports
                         .map((r: SentenceReport) => r.sentence_chinese)
                         .filter((c: string | null | undefined): c is string => !!c)
                 )
-            );
+            ) : [];
 
             if (uniqueChinese.length > 0) {
                 // A report stores whichever script the user was viewing, so the
@@ -122,11 +162,13 @@ export default function SentenceReportsPage() {
                     supabase
                         .from("example_sentences")
                         .select("chinese, traditional, audio_url")
-                        .in("chinese", uniqueChinese),
+                        .in("chinese", uniqueChinese)
+                        .abortSignal(signal),
                     supabase
                         .from("example_sentences")
                         .select("chinese, traditional, audio_url")
-                        .in("traditional", uniqueChinese),
+                        .in("traditional", uniqueChinese)
+                        .abortSignal(signal),
                 ]);
 
                 if (bySimplified.error) throw bySimplified.error;
@@ -137,17 +179,19 @@ export default function SentenceReportsPage() {
                     if (s.chinese) map[s.chinese] = s.audio_url ?? null;
                     if (s.traditional) map[s.traditional] = s.audio_url ?? null;
                 }
-                setAudioByChinese(map);
+                if (current()) setAudioByChinese(map);
             } else {
-                setAudioByChinese({});
+                if (current()) setAudioByChinese({});
             }
+            if (current()) setReports(loadedReports);
         } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : "Unknown error";
-            setError(message);
+            const message = err instanceof Error ? err.message
+                : (err as { message?: string })?.message || "Unknown error";
+            if (current()) setError(message);
         } finally {
-            setLoading(false);
+            if (current()) setLoading(false);
         }
-    }, [sortField, sortOrder]);
+    }, [source, sortField, sortOrder]);
 
     const handlePlayAudio = (reportId: string, audioUrl: string | null | undefined) => {
         if (!audioUrl) return;
@@ -180,8 +224,25 @@ export default function SentenceReportsPage() {
     }, []);
 
     useEffect(() => {
-        fetchReports();
+        const controller = new AbortController();
+        void fetchReports(controller.signal);
+        return () => controller.abort();
     }, [fetchReports]);
+
+    const changeSource = (next: ReportSource) => {
+        if (source === next) return;
+        requestId.current++;
+        audioRef.current?.pause();
+        audioRef.current = null;
+        setPlayingReportId(null);
+        setReports([]);
+        setLoading(true);
+        if (sortField === "character_content") {
+            setSortField("created_at");
+            setSortOrder("desc");
+        }
+        setSource(next);
+    };
 
     const handleSort = (field: SortField) => {
         if (sortField === field) {
@@ -196,7 +257,8 @@ export default function SentenceReportsPage() {
         setVisibleColumns(prev => ({ ...prev, [key]: !prev[key] }));
     };
 
-    const handleEditClick = async (characterId: string) => {
+    const handleEditClick = async (characterId: string | null) => {
+        if (!characterId) return;
         try {
             const { data, error } = await supabase
                 .from("characters")
@@ -215,7 +277,8 @@ export default function SentenceReportsPage() {
         }
     };
 
-    const handleDeleteCharacter = async (characterId: string, characterContent: string) => {
+    const handleDeleteCharacter = async (characterId: string | null, characterContent: string) => {
+        if (!characterId) return;
         if (!window.confirm(`Are you sure you want to delete the CHARACTER "${characterContent}"? \n\n⚠️ This will delete the character AND this report.\n⚠️ This action cannot be undone.`)) {
             return;
         }
@@ -239,21 +302,25 @@ export default function SentenceReportsPage() {
         }
     };
 
-    const handleDeleteReport = async (reportId: string) => {
-        if (!window.confirm("Are you sure you want to delete ONLY this report? The character will remain unchanged.")) {
+    const handleDeleteReport = async (report: SentenceReport) => {
+        const confirmMessage = report.reading
+            ? "Delete this report from the queue?"
+            : "Are you sure you want to delete ONLY this report? The character will remain unchanged.";
+        if (!window.confirm(confirmMessage)) {
             return;
         }
 
         try {
             const { error } = await supabase
-                .from("sentence_reports")
+                .from(report.reading ? "daily_reading_reports" : "sentence_reports")
                 .delete()
-                .eq("id", reportId);
+                .eq("id", report.id);
 
             if (error) throw error;
 
             alert("Report deleted successfully.");
-            setReports(prev => prev.filter(r => r.id !== reportId));
+            setReports(prev => prev.filter(r =>
+                r.id !== report.id || r.reading?.kind !== report.reading?.kind));
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : "Unknown error";
             alert("Error deleting report: " + message);
@@ -276,18 +343,32 @@ export default function SentenceReportsPage() {
         fetchReports();
     };
 
-    if (loading) return <div className="p-6">Loading reports...</div>;
-    if (error) return <div className="p-6 text-red-500">Error: {error}</div>;
+    const isExample = source === "example";
 
     return (
         <div>
             <h1 className="text-2xl font-bold mb-6">Sentence Reports</h1>
+            <div className="flex flex-wrap gap-2 mb-4" aria-label="Report source">
+                {reportSources.map(([value, label]) => (
+                    <button
+                        key={value}
+                        type="button"
+                        aria-pressed={source === value}
+                        onClick={() => changeSource(value)}
+                        className={`px-3 py-2 rounded-md text-sm border ${source === value
+                            ? "bg-black text-white border-black"
+                            : "bg-white text-gray-700 border-gray-200 hover:border-gray-400"}`}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
 
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
                 {/* Column Toggles */}
                 <div className="flex flex-wrap gap-2 items-center justify-end w-full">
                     <span className="text-xs text-gray-500 mr-1 font-semibold uppercase tracking-wide">Columns:</span>
-                    {Object.keys(visibleColumns).map(key => (
+                    {Object.keys(visibleColumns).filter(key => isExample || key !== "category").map(key => (
                         <button
                             key={key}
                             onClick={() => toggleColumn(key)}
@@ -296,13 +377,15 @@ export default function SentenceReportsPage() {
                                 : "bg-white text-gray-400 border-gray-200 hover:border-gray-300 hover:text-gray-600"
                                 }`}
                         >
-                            {key.replace('_', ' ')}
+                            {!isExample && key === "character" ? "source" : key.replace('_', ' ')}
                         </button>
                     ))}
                 </div>
             </div>
 
-            <div className="bg-white shadow-md rounded-lg overflow-x-auto">
+            {loading ? <div className="p-6" role="status">Loading reports...</div>
+                : error ? <div className="p-6 text-red-500" role="alert">Error: {error}</div>
+                : <div className="bg-white shadow-md rounded-lg overflow-x-auto">
                 <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
                         <tr>
@@ -312,18 +395,19 @@ export default function SentenceReportsPage() {
                                 </th>
                             )}
                             {visibleColumns.character && (
-                                <th onClick={() => handleSort('character_content')} className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:bg-gray-100">
-                                    Character {sortField === 'character_content' && (sortOrder === 'asc' ? '↑' : '↓')}
+                                <th onClick={isExample ? () => handleSort("character_content") : undefined}
+                                    className={`px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider ${isExample ? "cursor-pointer hover:bg-gray-100" : ""}`}>
+                                    {isExample ? "Character" : "Source"} {isExample && sortField === "character_content" && (sortOrder === "asc" ? "↑" : "↓")}
                                 </th>
                             )}
-                            {visibleColumns.category && (
+                            {isExample && visibleColumns.category && (
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                                     Category
                                 </th>
                             )}
                             {visibleColumns.sentence && (
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                                    Reported Sentence
+                                    {source === "story" ? "Reported Story" : "Reported Sentence"}
                                 </th>
                             )}
                             {visibleColumns.issue_type && (
@@ -361,7 +445,9 @@ export default function SentenceReportsPage() {
                                 )}
                                 {visibleColumns.character && (
                                     <td className="px-6 py-4 whitespace-nowrap">
-                                        <div className="flex flex-col">
+                                        {report.reading ? (
+                                            <span className="text-sm text-gray-600">{dailyReadingReportContext(report.reading)}</span>
+                                        ) : <div className="flex flex-col">
                                             <span className="text-lg font-bold text-gray-900">{report.character_content}</span>
                                             {report.characters && (
                                                 <>
@@ -372,10 +458,10 @@ export default function SentenceReportsPage() {
                                                 </>
                                             )}
                                             <span className="text-xs text-gray-400 font-mono mt-1">ID: {report.character_id}</span>
-                                        </div>
+                                        </div>}
                                     </td>
                                 )}
-                                {visibleColumns.category && (
+                                {isExample && visibleColumns.category && (
                                     <td className="px-6 py-4 whitespace-nowrap">
                                         {report.characters?.category && (
                                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
@@ -387,10 +473,13 @@ export default function SentenceReportsPage() {
                                 {visibleColumns.sentence && (
                                     <td className="px-6 py-4 text-sm text-gray-500 max-w-[400px]">
                                         <div className="space-y-1">
+                                            {report.reading?.title && <div className="font-bold text-gray-900">{report.reading.title}</div>}
                                             <div className="flex items-center gap-2">
                                                 <span className="font-semibold text-gray-800">{report.sentence_chinese}</span>
                                                 {(() => {
-                                                    const audioUrl = audioByChinese[report.sentence_chinese];
+                                                    const audioUrl = report.reading
+                                                        ? report.reading.audio_url
+                                                        : audioByChinese[report.sentence_chinese];
                                                     return (
                                                         <button
                                                             type="button"
@@ -434,24 +523,28 @@ export default function SentenceReportsPage() {
                                 {visibleColumns.actions && (
                                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                                         <div className="flex flex-col gap-2 items-end">
+                                            {report.character_id && (
+                                                <button
+                                                    onClick={() => handleEditClick(report.character_id)}
+                                                    className="text-indigo-600 hover:text-indigo-900"
+                                                >
+                                                    Edit Character
+                                                </button>
+                                            )}
                                             <button
-                                                onClick={() => handleEditClick(report.character_id)}
-                                                className="text-indigo-600 hover:text-indigo-900"
-                                            >
-                                                Edit Character
-                                            </button>
-                                            <button
-                                                onClick={() => handleDeleteReport(report.id)}
+                                                onClick={() => handleDeleteReport(report)}
                                                 className="text-gray-600 hover:text-gray-900"
                                             >
                                                 Delete Report
                                             </button>
-                                            <button
-                                                onClick={() => handleDeleteCharacter(report.character_id, report.character_content)}
-                                                className="text-red-600 hover:text-red-900 font-semibold"
-                                            >
-                                                Delete Char
-                                            </button>
+                                            {report.character_id && (
+                                                <button
+                                                    onClick={() => handleDeleteCharacter(report.character_id, report.character_content)}
+                                                    className="text-red-600 hover:text-red-900 font-semibold"
+                                                >
+                                                    Delete Char
+                                                </button>
+                                            )}
                                         </div>
                                     </td>
                                 )}
@@ -467,6 +560,8 @@ export default function SentenceReportsPage() {
                     </tbody>
                 </table>
             </div>
+
+            }
 
             {/* Edit Modal */}
             {showModal && editingCharacter && (
