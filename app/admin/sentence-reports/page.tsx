@@ -32,6 +32,8 @@ type SentenceReport = {
 type SortField = "created_at" | "character_content" | "issue_type";
 type ReportSource = "example" | DailyReadingKind;
 
+const dailyReportPageSize = 50;
+
 const reportSources = [
     ["example", "Example Sentences"],
     ["sentence", "Daily Sentences"],
@@ -50,6 +52,8 @@ export default function SentenceReportsPage() {
     const [usersById, setUsersById] = useState<Record<string, ReportingUser>>({});
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [page, setPage] = useState(0);
+    const [hasNextPage, setHasNextPage] = useState(false);
 
     // Sorting
     const [sortField, setSortField] = useState<SortField>('created_at');
@@ -75,6 +79,7 @@ export default function SentenceReportsPage() {
     const [playingReportId, setPlayingReportId] = useState<string | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const requestId = useRef(0);
+    const deleting = useRef(new Set<string>());
 
     const fetchReports = useCallback(async (signal = new AbortController().signal) => {
         const request = ++requestId.current;
@@ -93,15 +98,24 @@ export default function SentenceReportsPage() {
                 if (error) throw error;
                 loadedReports = data || [];
             } else {
+                const offset = page * dailyReportPageSize;
                 const { data, error } = await supabase
                     .from("daily_reading_reports")
                     .select(dailyReadingReportColumns)
                     .eq("kind", source)
                     .order(sortField === "character_content" ? "created_at" : sortField, { ascending })
                     .order("id")
+                    .range(offset, offset + dailyReportPageSize)
                     .abortSignal(signal);
                 if (error) throw error;
-                loadedReports = (data || []).map((reading: DailyReadingReport) => ({
+                if (!current()) return;
+                const pageRows = data ?? [];
+                if (page > 0 && pageRows.length === 0) {
+                    setPage(page - 1);
+                    return;
+                }
+                setHasNextPage(pageRows.length > dailyReportPageSize);
+                loadedReports = pageRows.slice(0, dailyReportPageSize).map((reading: DailyReadingReport) => ({
                     id: reading.id,
                     created_at: reading.created_at,
                     user_id: reading.user_id,
@@ -191,27 +205,31 @@ export default function SentenceReportsPage() {
         } finally {
             if (current()) setLoading(false);
         }
-    }, [source, sortField, sortOrder]);
+    }, [source, sortField, sortOrder, page]);
+
+    const stopAudio = () => {
+        audioRef.current?.pause();
+        audioRef.current = null;
+        setPlayingReportId(null);
+    };
 
     const handlePlayAudio = (reportId: string, audioUrl: string | null | undefined) => {
+        const wasPlaying = playingReportId === reportId;
         if (!audioUrl) return;
-
-        if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current = null;
-        }
-
-        if (playingReportId === reportId) {
-            setPlayingReportId(null);
-            return;
-        }
+        stopAudio();
+        if (wasPlaying) return;
 
         const audio = new Audio(audioUrl);
         audioRef.current = audio;
         setPlayingReportId(reportId);
-        audio.addEventListener("ended", () => setPlayingReportId(null));
-        audio.addEventListener("error", () => setPlayingReportId(null));
-        audio.play().catch(() => setPlayingReportId(null));
+        const finish = () => {
+            if (audioRef.current !== audio) return;
+            audioRef.current = null;
+            setPlayingReportId(null);
+        };
+        audio.addEventListener("ended", finish);
+        audio.addEventListener("error", finish);
+        audio.play().catch(finish);
     };
 
     useEffect(() => {
@@ -232,10 +250,10 @@ export default function SentenceReportsPage() {
     const changeSource = (next: ReportSource) => {
         if (source === next) return;
         requestId.current++;
-        audioRef.current?.pause();
-        audioRef.current = null;
-        setPlayingReportId(null);
+        stopAudio();
         setReports([]);
+        setPage(0);
+        setHasNextPage(false);
         setLoading(true);
         if (sortField === "character_content") {
             setSortField("created_at");
@@ -245,6 +263,8 @@ export default function SentenceReportsPage() {
     };
 
     const handleSort = (field: SortField) => {
+        stopAudio();
+        setPage(0);
         if (sortField === field) {
             setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
         } else {
@@ -303,27 +323,40 @@ export default function SentenceReportsPage() {
     };
 
     const handleDeleteReport = async (report: SentenceReport) => {
+        const key = `${report.reading?.kind ?? "example"}:${report.id}`;
+        if (deleting.current.has(key)) return;
         const confirmMessage = report.reading
             ? "Delete this report from the queue?"
             : "Are you sure you want to delete ONLY this report? The character will remain unchanged.";
-        if (!window.confirm(confirmMessage)) {
-            return;
-        }
+        if (!window.confirm(confirmMessage)) return;
 
+        deleting.current.add(key);
+        const request = requestId.current;
         try {
-            const { error } = await supabase
+            const { data, error } = await supabase
                 .from(report.reading ? "daily_reading_reports" : "sentence_reports")
                 .delete()
-                .eq("id", report.id);
+                .eq("id", report.id)
+                .select("id")
+                .maybeSingle();
 
-            if (error) throw error;
+            if (error) throw new Error(error.message);
+            if (!data) throw new Error("This report is no longer available.");
+            if (request !== requestId.current) return;
 
+            if (playingReportId === report.id) stopAudio();
             alert("Report deleted successfully.");
-            setReports(prev => prev.filter(r =>
-                r.id !== report.id || r.reading?.kind !== report.reading?.kind));
+            if (report.reading) {
+                void fetchReports();
+            } else {
+                setReports(prev => prev.filter(r => r.id !== report.id));
+            }
         } catch (err: unknown) {
+            if (request !== requestId.current) return;
             const message = err instanceof Error ? err.message : "Unknown error";
             alert("Error deleting report: " + message);
+        } finally {
+            deleting.current.delete(key);
         }
     };
 
@@ -384,7 +417,12 @@ export default function SentenceReportsPage() {
             </div>
 
             {loading ? <div className="p-6" role="status">Loading reports...</div>
-                : error ? <div className="p-6 text-red-500" role="alert">Error: {error}</div>
+                : error ? <div className="p-6 text-red-500" role="alert">
+                    <p>Error: {error}</p>
+                    <button type="button" className="mt-2 underline" onClick={() => void fetchReports()}>
+                        Retry
+                    </button>
+                </div>
                 : <div className="bg-white shadow-md rounded-lg overflow-x-auto">
                 <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
@@ -562,6 +600,18 @@ export default function SentenceReportsPage() {
             </div>
 
             }
+
+            {!isExample && !error && (page > 0 || hasNextPage) && (
+                <nav aria-label="Daily reading report pages" className="mt-4 flex items-center justify-end gap-4 text-sm">
+                    <button type="button" disabled={loading || page === 0}
+                        onClick={() => { stopAudio(); setPage(page - 1); }}
+                        className="px-3 py-1 rounded-md border disabled:opacity-40">Previous</button>
+                    <span>Page {page + 1}</span>
+                    <button type="button" disabled={loading || !hasNextPage}
+                        onClick={() => { stopAudio(); setPage(page + 1); }}
+                        className="px-3 py-1 rounded-md border disabled:opacity-40">Next</button>
+                </nav>
+            )}
 
             {/* Edit Modal */}
             {showModal && editingCharacter && (
