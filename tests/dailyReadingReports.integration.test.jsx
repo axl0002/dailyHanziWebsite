@@ -18,6 +18,12 @@ const client = createClient("https://admin.test", "isolated-test", {
     },
 });
 mock.module("@/lib/supabase", () => ({ supabase: client }));
+let counts;
+let refreshes;
+mock.module("../app/admin/components/queue-counts", () => ({
+    useQueueCounts: () => counts,
+    refreshQueueCounts: () => { refreshes++; },
+}));
 const { default: SentenceReportsPage } = await import("../app/admin/sentence-reports/page");
 
 let dom;
@@ -40,6 +46,8 @@ class TestAudio extends EventTarget {
 beforeEach(() => {
     dom = new JSDOM("<div id='root'></div>", { url: "https://admin.test" });
     alerts = [];
+    counts = {};
+    refreshes = 0;
     approveDelete = true;
     sounds = [];
     Object.assign(globalThis, {
@@ -177,10 +185,12 @@ test("paginates the queue, rejects a no-op deletion, and returns from an emptied
     expect(control("Next").disabled).toBe(true);
     await click("Delete Report");
     expect(alerts[0]).toContain("no longer available");
+    expect(refreshes).toBe(0);
     expect(pageText()).toContain("Reading 51");
     deleteAvailable = true;
     await click("Delete Report");
     expect(alerts[1]).toBe("Report deleted successfully.");
+    expect(refreshes).toBe(1);
     expect(document.querySelectorAll("tbody tr").length).toBe(50);
     expect(pageText()).not.toContain("Reading 51");
     expect(offsets).toEqual([0, 50, 50, 0]);
@@ -218,3 +228,51 @@ test("late tab responses and obsolete audio events cannot overwrite current stat
     expect(sounds).toHaveLength(2);
     expect(sounds[1].paused).toBe(true);
 });
+
+test("source tabs use queue totals, including zero, independently of visible rows", async () => {
+    counts = { examples: 0, sentences: 127, stories: 6 };
+    respond = (url, method) => {
+        if (!url.pathname.endsWith("/daily_reading_reports")) return json([]);
+        if (method === "DELETE") return json({ id: "report-10" });
+        return json([row(10, "story")]);
+    };
+    await mount();
+    expect(control("Example Sentences (0)").getAttribute("aria-pressed")).toBe("true");
+    expect(control("Daily Sentences (127)").getAttribute("aria-pressed")).toBe("false");
+    await click("Daily Stories (6)");
+    approveDelete = false;
+    await click("Delete Report");
+    expect(refreshes).toBe(0);
+    approveDelete = true;
+    await click("Delete Report");
+    expect(refreshes).toBe(1);
+});
+
+for (const action of ["Delete Char", "Delete Report"]) {
+    test(`${action} refreshes counts only after a confirmed example deletion`, async () => {
+        counts = { examples: 2 };
+        let outcome = "failed";
+        respond = (url, method) => {
+            if (method === "DELETE") {
+                expect(url.pathname.endsWith(action === "Delete Char" ? "/characters" : "/sentence_reports")).toBe(true);
+                expect(url.searchParams.get("select")).toBe("id");
+                if (outcome === "failed") return json({ message: "Denied" }, 403);
+                if (outcome === "no-op") return json(null);
+                return json({ id: action === "Delete Char" ? "12" : "report-11" });
+            }
+            return json([{ id: "report-11", character_id: "12", character_content: "人", issue_type: "error" }]);
+        };
+        await mount();
+        expect(control("Example Sentences (2)")).toBeDefined();
+        expect(control("Daily Stories")).toBeDefined();
+        await click(action);
+        expect(refreshes).toBe(0);
+        outcome = "no-op";
+        await click(action);
+        expect(refreshes).toBe(0);
+        outcome = "success";
+        await click(action);
+        expect(refreshes).toBe(1);
+        expect(pageText()).toContain("No reports found.");
+    });
+}

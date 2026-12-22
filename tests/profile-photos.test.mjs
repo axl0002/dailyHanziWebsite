@@ -61,12 +61,15 @@ const change = (selector, value) => act(async () => {
 
 for (const approve of [true, false]) {
   const label = approve ? "Approve profile photo" : "Reject profile photo";
-  test(label + " requires a note and a separate confirmation", async () => {
+  test(label + " validates a custom note and requires confirmation", async () => {
     await show();
     assert.deepEqual(lists, [{ state: "needs_review", cursor: null }]);
     await click("Learner");
     await change("textarea", " x ");
-    assert.equal(button(label).disabled, true);
+    await click(label);
+    assert.equal(button("Confirm decision"), undefined);
+    assert.equal(document.activeElement, document.querySelector("textarea"));
+    assert.equal(decisions.length, 0);
     await change("textarea", "  Reviewed by staff  ");
     await click(label);
     assert.equal(decisions.length, 0);
@@ -196,4 +199,23 @@ test("queue and preview failures are recoverable without exposing internal detai
   assert.doesNotMatch(document.body.textContent, /private error/);
   assert.equal(document.querySelector("img"), null);
   assert.deepEqual(decisions, []);
+});
+
+test("approval can use the displayed default and a blank rejection asks for a reason", async () => {
+  await show();
+  await click("Learner");
+  await click("Reject profile photo");
+  assert.equal(document.activeElement, document.querySelector("textarea"));
+  assert.match(document.body.textContent, /Enter a reason of at least 3 characters/);
+  assert.equal(button("Confirm decision"), undefined);
+  await click("Approve profile photo");
+  assert.match(document.querySelector('[role="group"]').textContent, /Profile photo approved\./);
+  assert.equal(decisions.length, 0);
+  await click("Cancel");
+  await change("textarea", "   ");
+  await click("Approve profile photo");
+  await click("Confirm decision");
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].approve, true);
+  assert.equal(decisions[0].note, "Profile photo approved.");
 });

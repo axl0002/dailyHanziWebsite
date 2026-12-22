@@ -10,6 +10,7 @@ import {
     type DailyReadingReport,
 } from "@/lib/daily-reading-reports";
 import CharacterEditModal, { Character } from "../components/CharacterEditModal";
+import { refreshQueueCounts, useQueueCounts } from "../components/queue-counts";
 
 type SentenceReport = {
     id: string;
@@ -35,9 +36,9 @@ type ReportSource = "example" | DailyReadingKind;
 const dailyReportPageSize = 50;
 
 const reportSources = [
-    ["example", "Example Sentences"],
-    ["sentence", "Daily Sentences"],
-    ["story", "Daily Stories"],
+    ["example", "Example Sentences", "examples"],
+    ["sentence", "Daily Sentences", "sentences"],
+    ["story", "Daily Stories", "stories"],
 ] as const;
 type SortOrder = 'asc' | 'desc';
 
@@ -47,6 +48,7 @@ type ReportingUser = {
 };
 
 export default function SentenceReportsPage() {
+    const counts = useQueueCounts();
     const [source, setSource] = useState<ReportSource>("example");
     const [reports, setReports] = useState<SentenceReport[]>([]);
     const [usersById, setUsersById] = useState<Record<string, ReportingUser>>({});
@@ -305,12 +307,16 @@ export default function SentenceReportsPage() {
 
         try {
             // Database is set to CASCADE delete related reports automatically
-            const { error } = await supabase
+            const { data, error } = await supabase
                 .from("characters")
                 .delete()
-                .eq("id", characterId);
+                .eq("id", characterId)
+                .select("id")
+                .maybeSingle();
 
-            if (error) throw error;
+            if (error) throw new Error(error.message);
+            if (!data) throw new Error("This character is no longer available.");
+            refreshQueueCounts();
 
             alert("Character and associated reports deleted successfully.");
 
@@ -342,6 +348,7 @@ export default function SentenceReportsPage() {
 
             if (error) throw new Error(error.message);
             if (!data) throw new Error("This report is no longer available.");
+            refreshQueueCounts();
             if (request !== requestId.current) return;
 
             if (playingReportId === report.id) stopAudio();
@@ -382,7 +389,7 @@ export default function SentenceReportsPage() {
         <div>
             <h1 className="text-2xl font-bold mb-6">Sentence Reports</h1>
             <div className="flex flex-wrap gap-2 mb-4" aria-label="Report source">
-                {reportSources.map(([value, label]) => (
+                {reportSources.map(([value, label, countKey]) => (
                     <button
                         key={value}
                         type="button"
@@ -392,7 +399,7 @@ export default function SentenceReportsPage() {
                             ? "bg-black text-white border-black"
                             : "bg-white text-gray-700 border-gray-200 hover:border-gray-400"}`}
                     >
-                        {label}
+                        {label}{counts[countKey] !== undefined && ` (${counts[countKey]})`}
                     </button>
                 ))}
             </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { mayApprove, mayPreview, reviewError, type AvatarApi, type AvatarItem, type Cursor, type Decision } from "./avatar-review";
+import { mayApprove, mayPreview, reviewError, reviewNote, type AvatarApi, type AvatarItem, type Cursor, type Decision } from "./avatar-review";
 
 const states = {
   needs_review: "Needs review", pending: "Pending checks", approved: "Approved",
@@ -130,13 +130,23 @@ function PhotoReview({ api, item, actor, disabled, save }: {
   const [stale, setStale] = useState(false);
   const canDecide = item.state === "needs_review";
   const ready = mayApprove(item);
-  const noteLength = Array.from(note.trim()).length;
-  const validNote = noteLength >= 3 && noteLength <= 1000;
+  const approvalNote = reviewNote(true, note);
+  const rejectionNote = reviewNote(false, note);
+  const noteField = useRef<HTMLTextAreaElement>(null);
+  const [reasonRequired, setReasonRequired] = useState(false);
+  const invalidNote = approvalNote === null || (reasonRequired && !rejectionNote);
 
   const prepare = (approve: boolean) => {
-    if (!validNote || disabled || !canDecide || (approve && !ready)) return;
+    const entry = approve ? approvalNote : rejectionNote;
+    if (disabled || !canDecide || (approve && !ready)) return;
+    if (!entry) {
+      setReasonRequired(!approve);
+      noteField.current?.focus();
+      return;
+    }
+    setReasonRequired(false);
     setError("");
-    setDecision({ id: item.id, approve, note: note.trim(), revision: item.revision,
+    setDecision({ id: item.id, approve, note: entry, revision: item.revision,
       expected_actor: actor, request_id: crypto.randomUUID() });
   };
 
@@ -155,7 +165,7 @@ function PhotoReview({ api, item, actor, disabled, save }: {
     {canDecide && !stale && (decision ? <div className="space-y-3 rounded-lg bg-gray-50 p-4" role="group" aria-label="Confirm photo review">
       <h3 className="font-semibold">{decision.approve ? "Approve" : "Reject"} this profile photo?</h3>
       <p className="whitespace-pre-wrap break-words text-sm">{decision.note}</p>
-      <p className="text-sm text-gray-600">{decision.approve ? "This will publish the new profile photo." : "This will reject the upload."} Your note will be saved in the moderation log.</p>
+      <p className="text-sm text-gray-600">{decision.approve ? "This will publish the new profile photo." : "This will reject the upload."} The note above will be saved in the moderation log.</p>
       <div className="flex flex-wrap gap-2">
         <button className={primary} disabled={disabled} onClick={async () => {
           setError("");
@@ -174,13 +184,19 @@ function PhotoReview({ api, item, actor, disabled, save }: {
     </div> : <>
       {!ready && <p className="text-sm text-amber-800">Approval is unavailable until both safety checks finish.</p>}
       <label className="block text-sm font-medium">Review note
-        <textarea className="mt-1 block w-full rounded-lg border border-gray-300 p-2" value={note} rows={3}
-          maxLength={1000} disabled={disabled} placeholder="Why are you approving or rejecting this photo?"
+        <textarea ref={noteField} className="mt-1 block w-full rounded-lg border border-gray-300 p-2" value={note} rows={3}
+          maxLength={1000} disabled={disabled} placeholder="Add a note or reason for rejection"
+          aria-describedby="review-note-help" aria-invalid={invalidNote}
           onChange={event => setNote(event.target.value)} />
       </label>
+      <p id="review-note-help" aria-live="polite" className={invalidNote ? "text-sm text-red-800" : "text-sm text-gray-600"}>
+        {reasonRequired && !rejectionNote ? "Enter a reason of at least 3 characters to reject this photo." :
+          invalidNote ? "Enter at least 3 characters or clear the note to approve." :
+          "Optional for approval. To reject, enter a reason of at least 3 characters."}
+      </p>
       <div className="flex flex-wrap gap-2">
-        <button className={primary} disabled={disabled || !validNote || !ready} onClick={() => prepare(true)}>Approve profile photo</button>
-        <button className={button + " text-red-800"} disabled={disabled || !validNote} onClick={() => prepare(false)}>Reject profile photo</button>
+        <button className={primary} disabled={disabled || !ready} onClick={() => prepare(true)}>Approve profile photo</button>
+        <button className={button + " text-red-800"} disabled={disabled} onClick={() => prepare(false)}>Reject profile photo</button>
       </div>
     </>)}
   </section>;

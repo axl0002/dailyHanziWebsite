@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Link from "next/link";
+import { countForTab, QueueCountsProvider, useQueueCounts } from "./components/queue-counts";
 import { isAdminOnlyPath } from "@/lib/adminAccess";
 
 export default function AdminLayout({
@@ -15,14 +16,18 @@ export default function AdminLayout({
     const pathname = usePathname();
     const [loading, setLoading] = useState(true);
     const [collapsed, setCollapsed] = useState(false);
+    const [staffId, setStaffId] = useState<string | null>(null);
     const [isAdmin, setIsAdmin] = useState(false);
 
     useEffect(() => {
+        let active = true;
         const checkUser = async () => {
             const {
                 data: { session },
             } = await supabase.auth.getSession();
 
+            if (!active) return;
+            if (!session) setStaffId(null);
             if (!session && pathname !== "/admin/login") {
                 router.push("/admin/login");
                 setLoading(false);
@@ -37,9 +42,11 @@ export default function AdminLayout({
                     .eq("user_id", session.user.id)
                     .in("role", ["admin", "moderator"]);
 
+                if (!active) return;
                 const roleList = roleRows?.map((r) => r.role) ?? [];
                 const admin = roleList.includes("admin");
                 setIsAdmin(admin);
+                setStaffId(!error && roleList.length ? session.user.id : null);
 
                 // Moderators can't view the revenue dashboard; bounce to reports.
                 // (Middleware enforces this server-side; this covers client nav.)
@@ -85,6 +92,7 @@ export default function AdminLayout({
         };
 
         checkUser();
+        return () => { active = false; };
     }, [router, pathname]);
 
     if (loading) {
@@ -97,10 +105,11 @@ export default function AdminLayout({
     }
 
     return (
+        <QueueCountsProvider staffId={staffId}>
         <div className="flex h-screen bg-gray-100">
             {/* Sidebar */}
             <aside
-                className={`${collapsed ? 'w-20' : 'w-64'} bg-white shadow-md transition-all duration-300 flex flex-col`}
+                className={`${collapsed ? 'w-20' : 'w-64'} shrink-0 bg-white shadow-md transition-all duration-300 flex flex-col`}
             >
                 <div className="p-4 flex items-center justify-between border-b">
                     {!collapsed && <h1 className="text-xl font-bold text-gray-800 truncate">Admin</h1>}
@@ -319,21 +328,33 @@ export default function AdminLayout({
                 {children}
             </main>
         </div>
+        </QueueCountsProvider>
     );
 }
 
 function NavItem({ href, active, collapsed, icon, label }: { href: string; active: boolean; collapsed: boolean; icon: React.ReactNode; label: string }) {
+    const count = countForTab(href, useQueueCounts());
+    const description = count === undefined ? label : label + ", " + count + " open";
     return (
         <Link
             href={href}
-            className={`flex items-center ${collapsed ? 'justify-center' : 'px-4'} py-2 rounded-lg text-sm font-medium transition-colors ${active
+            className={`relative flex items-center ${collapsed ? 'justify-center' : 'px-4'} py-2 rounded-lg text-sm font-medium transition-colors ${active
                 ? "bg-primary/10 text-primary"
                 : "text-gray-600 hover:bg-gray-50"
                 }`}
-            title={collapsed ? label : undefined}
+            aria-label={description}
+            title={count !== undefined || collapsed ? description : undefined}
         >
             {icon}
-            {!collapsed && <span className="ml-3">{label}</span>}
+            {!collapsed && <span className="ml-3 mr-1">{label}</span>}
+            {count !== undefined && (
+                <span aria-hidden="true" className={`inline-flex shrink-0 justify-center rounded-full font-semibold tabular-nums ${
+                    collapsed ? "absolute right-0 top-0 min-w-4 px-1 text-[10px] leading-4 ring-1 ring-white"
+                        : "ml-auto min-w-5 px-1.5 text-xs leading-5"
+                } ${count ? "bg-blue-700 text-white" : "bg-gray-100 text-gray-600"}`}>
+                    {count}
+                </span>
+            )}
         </Link>
     );
 }

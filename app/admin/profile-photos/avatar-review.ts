@@ -44,6 +44,14 @@ export function mayApprove(item: AvatarItem) {
     return item.state === "needs_review" && checked(item);
 }
 
+// Every decision needs an audit entry. Show the exact entry before saving.
+export function reviewNote(approve: boolean, raw: string): string | null {
+    const note = raw.trim();
+    if (!note && approve) return "Profile photo approved.";
+    const length = Array.from(note).length;
+    return length >= 3 && length <= 1000 ? note : null;
+}
+
 // The Edge function signs exactly one immutable JPEG for 60 seconds.
 export function checkedLease(value: unknown, owner: string, id: string): Lease {
     const lease = value as Partial<Lease> | null;

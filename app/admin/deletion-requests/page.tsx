@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { refreshQueueCounts } from "../components/queue-counts";
 import { supabase } from "@/lib/supabase";
 
 type DeletionRequestRow = {
@@ -87,6 +88,7 @@ export default function DeletionRequestsPage() {
                 .eq("id", deleteTarget.id);
             if (uerr) throw new Error(`Account removed but marking request processed failed: ${uerr.message}`);
 
+            refreshQueueCounts();
             setRows((prev) => prev.filter((r) => r.id !== deleteTarget.id));
             setDeleteTarget(null);
             setDeleteConfirmText("");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { refreshQueueCounts } from "../components/queue-counts";
 import { supabase } from "@/lib/supabase";
 import CharacterEditModal, { Character } from "../components/CharacterEditModal";
 
@@ -187,6 +188,7 @@ export default function CharacterReportsPage() {
             alert("Character and associated reports deleted successfully.");
 
             // Remove reports associated with this character from the view
+            refreshQueueCounts();
             setReports(prev => prev.filter(r => r.character_id !== characterId));
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : "Unknown error";
@@ -208,6 +210,7 @@ export default function CharacterReportsPage() {
             if (error) throw error;
 
             alert("Report deleted successfully.");
+            refreshQueueCounts();
             setReports(prev => prev.filter(r => r.id !== reportId));
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : "Unknown error";
