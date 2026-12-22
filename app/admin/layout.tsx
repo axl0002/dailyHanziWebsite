@@ -121,7 +121,7 @@ export default function AdminLayout({
                     </button>
                 </div>
 
-                <nav className="mt-6 px-2 space-y-2 flex-grow">
+                <nav className="mt-6 px-2 space-y-2 flex-grow overflow-y-auto">
                     {isAdmin && (
                         <NavItem
                             href="/admin/dashboard"
@@ -167,6 +167,19 @@ export default function AdminLayout({
                             </svg>
                         }
                         label="Sentence Reports"
+                    />
+                    <NavItem
+                        href="/admin/profile-photos"
+                        active={pathname === "/admin/profile-photos"}
+                        collapsed={collapsed}
+                        icon={
+                            <svg aria-hidden="true" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+                                <circle cx="12" cy="12" r="9.25" />
+                                <circle cx="12" cy="9" r="3" />
+                                <path strokeLinecap="round" d="M5.5 18.5a7.5 7.5 0 0 1 13 0" />
+                            </svg>
+                        }
+                        label="Profile photos"
                     />
                     <NavItem
                         href="/admin/character-reports"
